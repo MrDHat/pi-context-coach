@@ -3,8 +3,8 @@
 A Pi extension for cost-aware context management, task-boundary compaction nudges,
 and smarter agent workflows.
 
-**Status: in development.** Pricing audits and context nudges are implemented.
-Task-boundary actions and polling coaching are coming in subsequent stacked PRs.
+**Status: in development.** Pricing audits, context nudges, and task-boundary
+compaction actions are implemented. Polling coaching is coming in the next PR.
 Nothing is published to npm yet.
 
 ## Try the scaffold
@@ -50,6 +50,25 @@ Nudge state is saved in non-model-context session entries and restored from the
 active branch. Successful compaction resets warning levels; failed/cancelled
 compaction does not. UI reminders never request a model turn. No automatic
 compaction or billing enforcement is added.
+
+## Task boundaries and compaction
+
+Recognized edit/write operations followed by a simple check command with a
+structured `exit_code: 0` can nominate a review checkpoint. Compound shell
+commands, missing exit codes, unresolved check failures, and in-flight sibling
+tools do not prove a boundary. Tool events only gather evidence; notifications
+wait for the agent to settle and respect snoozing/dismissal. Boundary reminders
+have a 20K-token cooldown during the live session.
+
+You can explicitly mark a phase with `/context-coach checkpoint` followed by
+`investigation`, `plan`, `review`, or `done`. This does not infer approval from
+natural language or tell the agent the task is finished. `done` suggests `/new`
+for unrelated work; the coach never changes sessions for you.
+
+Use `/context-coach compact` to request a focused summary. It waits until idle,
+asks for confirmation, and checks session/model/history identity and queued work
+again before starting. Compaction is lossy and makes a model request. Important
+decisions should also live in an inspectable handoff or issue.
 
 ## Coaching scope
 

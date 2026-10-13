@@ -3,21 +3,26 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { auditPricing, formatAudit } from "./pricing.js";
+import { ActivityTracker, COMPACT_INSTRUCTIONS } from "./activity.js";
 import {
   initialState,
   nudgeLevel,
   parseState,
   STATE_TYPE,
   thresholds,
-  type NudgeState,
 } from "./nudges.js";
 
 export default function contextCoach(pi: ExtensionAPI): void {
   const warned = new Set<string>();
+  const activity = new ActivityTracker();
+  let boundaryAt = 0;
   let state = initialState("");
   const modelKey = (ctx: ExtensionContext) =>
     ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
   function restore(ctx: ExtensionContext) {
+    activity.reset();
+    boundaryAt = 0;
+    if (ctx.hasUI) ctx.ui.setStatus("context-coach", undefined);
     const key = modelKey(ctx);
     state = initialState(key);
     for (const entry of ctx.sessionManager.getBranch()) {
@@ -61,6 +66,25 @@ export default function contextCoach(pi: ExtensionAPI): void {
           ? undefined
           : `Coach: ${Math.round(tokens / 1000)}K context`,
       );
+    const candidate = activity.peek();
+    const usefulBoundary =
+      candidate &&
+      tokens != null &&
+      tokens >= thresholds(state, budget(ctx)).soft &&
+      !state.dismissed &&
+      tokens >= state.snoozeUntil &&
+      (boundaryAt === 0 || tokens >= boundaryAt + 20000);
+    if (usefulBoundary) {
+      activity.consume();
+      boundaryAt = tokens!;
+      state.level = Math.max(state.level, level || 1);
+      persist();
+      ctx.ui.notify(
+        `Context Coach: ${tokens} estimated tokens. ${candidate} Use /context-coach compact for an approved, focused summary; snooze or dismiss to defer.`,
+        "info",
+      );
+      return;
+    }
     if (!level) return;
     state.level = level;
     persist();
@@ -81,7 +105,21 @@ export default function contextCoach(pi: ExtensionAPI): void {
     restore(ctx);
     audit(ctx);
   });
+  pi.on("tool_call", (event) => {
+    activity.start(event.toolCallId);
+  });
+  pi.on("tool_result", (event) => {
+    activity.finish(
+      event.toolCallId,
+      event.toolName,
+      event.input,
+      event.isError,
+      event.structuredContent,
+    );
+  });
   pi.on("session_compact", (_event, ctx) => {
+    activity.reset();
+    boundaryAt = 0;
     state = {
       ...initialState(modelKey(ctx)),
       dismissed: state.dismissed,
@@ -94,7 +132,7 @@ export default function contextCoach(pi: ExtensionAPI): void {
   pi.on("agent_settled", (_event, ctx) => observe(ctx));
   pi.registerCommand("context-coach", {
     description:
-      "Context coaching: status, audit, snooze, dismiss, resume, thresholds",
+      "Context coaching: status, audit, compact, checkpoint, snooze, dismiss, resume, thresholds",
     handler: async (args, ctx) => {
       if (!ctx.hasUI) return;
       const [action = "status", first, second] = args
@@ -103,6 +141,57 @@ export default function contextCoach(pi: ExtensionAPI): void {
         .filter(Boolean);
       if (action === "audit") {
         audit(ctx, true);
+        return;
+      }
+      if (action === "compact") {
+        await ctx.waitForIdle();
+        const identity = () =>
+          JSON.stringify([
+            ctx.sessionManager.getSessionId(),
+            modelKey(ctx),
+            ctx.sessionManager.getLeafId(),
+          ]);
+        const snapshot = identity();
+        if (
+          !(await ctx.ui.confirm(
+            "Compact current context?",
+            "This makes a model request and replaces older live context with a lossy summary. Original history remains saved.",
+          ))
+        )
+          return;
+        await ctx.waitForIdle();
+        if (
+          identity() !== snapshot ||
+          !ctx.isIdle() ||
+          ctx.hasPendingMessages()
+        ) {
+          ctx.ui.notify(
+            "Session, model, or history changed, or work is queued. Retry compaction after it settles.",
+            "warning",
+          );
+          return;
+        }
+        ctx.compact({
+          customInstructions: COMPACT_INSTRUCTIONS,
+          onComplete: () =>
+            ctx.ui.notify("Context Coach: compaction completed.", "info"),
+          onError: (error) =>
+            ctx.ui.notify(
+              `Context Coach: compaction failed: ${error.message}`,
+              "error",
+            ),
+        });
+        return;
+      }
+      if (action === "checkpoint") {
+        if (!activity.checkpoint(first ?? "")) {
+          ctx.ui.notify(
+            "Usage: /context-coach checkpoint investigation|plan|review|done",
+            "info",
+          );
+          return;
+        }
+        if (ctx.isIdle() && !ctx.hasPendingMessages()) observe(ctx);
         return;
       }
       if (action === "snooze") {
@@ -141,7 +230,7 @@ export default function contextCoach(pi: ExtensionAPI): void {
         state.level = 0;
       } else if (action !== "status") {
         ctx.ui.notify(
-          "Usage: /context-coach [status|audit|snooze|dismiss|resume|thresholds <soft> <strong>]",
+          "Usage: /context-coach [status|audit|compact|checkpoint <phase>|snooze|dismiss|resume|thresholds <soft> <strong>]",
           "info",
         );
         return;
@@ -149,7 +238,7 @@ export default function contextCoach(pi: ExtensionAPI): void {
       if (action !== "status") persist();
       const limits = thresholds(state, budget(ctx));
       ctx.ui.notify(
-        `Context Coach: ${ctx.getContextUsage()?.tokens ?? "unknown"} estimated context tokens. Effective nudges: ${limits.soft}/${limits.strong}. ${state.dismissed ? "Dismissed for this model/session." : `Snoozed until ${state.snoozeUntil} tokens.`} Commands: audit, snooze, dismiss, resume, thresholds.`,
+        `Context Coach: ${ctx.getContextUsage()?.tokens ?? "unknown"} estimated context tokens. Effective nudges: ${limits.soft}/${limits.strong}. ${state.dismissed ? "Dismissed for this model/session." : `Snoozed until ${state.snoozeUntil} tokens.`} Commands: audit, compact, checkpoint, snooze, dismiss, resume, thresholds.`,
         "info",
       );
     },
