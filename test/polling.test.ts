@@ -95,7 +95,7 @@ describe("polling detection", () => {
         content: expect.stringContaining("bounded polling script"),
         display: false,
       }),
-      { triggerTurn: false, deliverAs: "nextTurn" },
+      { triggerTurn: false },
     );
     expect(h.ctx.compact).not.toHaveBeenCalled();
   });

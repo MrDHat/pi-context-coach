@@ -161,7 +161,9 @@ export default function contextCoach(pi: ExtensionAPI): void {
           display: false,
           details: undefined,
         },
-        { triggerTurn: false, deliverAs: "nextTurn" },
+        // Pi defers non-triggering messages until tool results are finalized.
+        // Unlike deliverAs: "nextTurn", this also reaches the current run's next response.
+        { triggerTurn: false },
       );
     }
   });
