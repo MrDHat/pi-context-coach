@@ -3,7 +3,13 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { auditPricing, formatAudit } from "./pricing.js";
-import { ActivityTracker, COMPACT_INSTRUCTIONS } from "./activity.js";
+import { ActivityTracker, COMPACT_INSTRUCTIONS, exitCode } from "./activity.js";
+import {
+  PollingTracker,
+  pollingTarget,
+  pollingSnapshot,
+  POLLING_HINT,
+} from "./polling.js";
 import {
   initialState,
   nudgeLevel,
@@ -15,17 +21,31 @@ import {
 export default function contextCoach(pi: ExtensionAPI): void {
   const warned = new Set<string>();
   const activity = new ActivityTracker();
+  const polling = new PollingTracker();
+  let pollingEnabled = true;
   let boundaryAt = 0;
   let state = initialState("");
   const modelKey = (ctx: ExtensionContext) =>
     ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "";
   function restore(ctx: ExtensionContext) {
     activity.reset();
+    polling.reset();
+    pollingEnabled = true;
     boundaryAt = 0;
     if (ctx.hasUI) ctx.ui.setStatus("context-coach", undefined);
     const key = modelKey(ctx);
     state = initialState(key);
     for (const entry of ctx.sessionManager.getBranch()) {
+      if (
+        entry.type === "custom" &&
+        entry.customType === "context-coach-polling" &&
+        entry.data &&
+        typeof entry.data === "object" &&
+        "enabled" in entry.data &&
+        typeof entry.data.enabled === "boolean"
+      ) {
+        pollingEnabled = entry.data.enabled;
+      }
       if (entry.type === "custom" && entry.customType === STATE_TYPE) {
         const saved = parseState(entry.data, key);
         if (saved) state = saved;
@@ -116,9 +136,38 @@ export default function contextCoach(pi: ExtensionAPI): void {
       event.isError,
       event.structuredContent,
     );
+    const target = pollingTarget(event.toolName, event.input);
+    if (!target || !pollingEnabled) return;
+    const structured = event.structuredContent;
+    const text =
+      structured &&
+      typeof structured === "object" &&
+      "output" in structured &&
+      typeof structured.output === "string"
+        ? structured.output
+        : event.content
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("\n");
+    const snapshot =
+      event.isError && exitCode(structured) !== 8
+        ? undefined
+        : pollingSnapshot(target, text);
+    if (polling.record(target, snapshot)) {
+      pi.sendMessage(
+        {
+          customType: "context-coach-polling-hint",
+          content: POLLING_HINT,
+          display: false,
+          details: undefined,
+        },
+        { triggerTurn: false, deliverAs: "nextTurn" },
+      );
+    }
   });
   pi.on("session_compact", (_event, ctx) => {
     activity.reset();
+    polling.reset();
     boundaryAt = 0;
     state = {
       ...initialState(modelKey(ctx)),
@@ -141,6 +190,20 @@ export default function contextCoach(pi: ExtensionAPI): void {
         .filter(Boolean);
       if (action === "audit") {
         audit(ctx, true);
+        return;
+      }
+      if (action === "polling") {
+        if (first !== "on" && first !== "off") {
+          ctx.ui.notify("Usage: /context-coach polling on|off", "info");
+          return;
+        }
+        pollingEnabled = first === "on";
+        polling.reset();
+        pi.appendEntry("context-coach-polling", { enabled: pollingEnabled });
+        ctx.ui.notify(
+          `Context Coach: agent polling coaching ${first}.`,
+          "info",
+        );
         return;
       }
       if (action === "compact") {
@@ -230,7 +293,7 @@ export default function contextCoach(pi: ExtensionAPI): void {
         state.level = 0;
       } else if (action !== "status") {
         ctx.ui.notify(
-          "Usage: /context-coach [status|audit|compact|checkpoint <phase>|snooze|dismiss|resume|thresholds <soft> <strong>]",
+          "Usage: /context-coach [status|audit|compact|checkpoint <phase>|snooze|dismiss|resume|thresholds <soft> <strong>|polling on|off]",
           "info",
         );
         return;
@@ -238,7 +301,7 @@ export default function contextCoach(pi: ExtensionAPI): void {
       if (action !== "status") persist();
       const limits = thresholds(state, budget(ctx));
       ctx.ui.notify(
-        `Context Coach: ${ctx.getContextUsage()?.tokens ?? "unknown"} estimated context tokens. Effective nudges: ${limits.soft}/${limits.strong}. ${state.dismissed ? "Dismissed for this model/session." : `Snoozed until ${state.snoozeUntil} tokens.`} Commands: audit, compact, checkpoint, snooze, dismiss, resume, thresholds.`,
+        `Context Coach: ${ctx.getContextUsage()?.tokens ?? "unknown"} estimated context tokens. Effective nudges: ${limits.soft}/${limits.strong}. ${state.dismissed ? "Dismissed for this model/session." : `Snoozed until ${state.snoozeUntil} tokens.`} Polling coaching: ${pollingEnabled ? "on" : "off"}. Commands: audit, compact, checkpoint, snooze, dismiss, resume, thresholds, polling.`,
         "info",
       );
     },

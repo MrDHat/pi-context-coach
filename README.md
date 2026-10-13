@@ -3,8 +3,8 @@
 A Pi extension for cost-aware context management, task-boundary compaction nudges,
 and smarter agent workflows.
 
-**Status: in development.** Pricing audits, context nudges, and task-boundary
-compaction actions are implemented. Polling coaching is coming in the next PR.
+**Status: in development.** Pricing audits, context nudges, task-boundary
+compaction actions, and narrow GitHub polling coaching are implemented.
 Nothing is published to npm yet.
 
 ## Try the scaffold
@@ -69,6 +69,32 @@ Use `/context-coach compact` to request a focused summary. It waits until idle,
 asks for confirmation, and checks session/model/history identity and queued work
 again before starting. Compaction is lossy and makes a model request. Important
 decisions should also live in an inspectable handoff or issue.
+
+## Agent polling coaching
+
+The coach recognizes these explicit machine-readable checks:
+
+```bash
+gh run view <numeric-id> --json status,conclusion
+gh pr checks <numeric-id> --json name,state
+```
+
+After three unchanged pending snapshots of the same target within ten minutes,
+it sends one short agent-facing instruction for the next naturally occurring
+model turn. The instruction suggests a watcher or bounded tool-level polling
+with timeout and cancellation. It does not request another model turn, rewrite
+commands, block tools, or trigger compaction. PR checks returning the documented
+pending exit code 8 are supported when structured output is available.
+
+Snapshots are compared by a hash of normalized states. Raw logs are not retained.
+Completion, failure, progress, malformed JSON, oversized results, and unknown
+commands reset or bypass detection. Watcher-internal polling and arbitrary shell
+scripts are not inspected. This is intentionally not universal polling detection.
+
+Use `/context-coach polling off` or `polling on` to control agent hints for the
+active branch/session. This is separate from `dismiss`, which controls user
+context nudges. User reminders remain outside model context; polling guidance
+must enter model context to influence the agent.
 
 ## Coaching scope
 
